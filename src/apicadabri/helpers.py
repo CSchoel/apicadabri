@@ -100,6 +100,58 @@ class BufferedOrdererBase(Generic[Index, R]):
 class BufferedOrderer(BufferedOrdererBase[int, R], Generic[R]):
     """An orderer using `int` as index type."""
 
+    def __init__(self) -> None:
+        """Keep results by index until their predecessors arrive."""
+        super().__init__()
+        # Subclasses may define a different sort order or sequence of expected indices.
+        self._pending: dict[int, R] | None = {} if type(self) is BufferedOrderer else None
+
+    @property
+    def buffer(self) -> list[tuple[int, R]]:
+        """Switch to the general orderer if the sorted list itself is needed."""
+        if self._pending is not None:
+            self.buffer = sorted(self._pending.items(), reverse=True)
+        return self._buffer
+
+    @buffer.setter
+    def buffer(self, entries: list[tuple[int, R]]) -> None:
+        self._buffer = entries
+        self._pending = None
+
+    def insert_in_order(self, index: int, result: R) -> None:
+        """Store a unique task result without shifting any earlier results."""
+        pending = self._pending
+        if (
+            pending is None
+            or type(index) is not int
+            or index < self.n_retrieved
+            or index in pending
+        ):
+            # A duplicate or late index can block the next result. Keep it in the list.
+            super().insert_in_order(index, result)
+        else:
+            pending[index] = result
+
+    def current_index(self) -> int | None:
+        """Find the lowest pending index in O(n), only when explicitly requested."""
+        if self._pending is None:
+            return super().current_index()
+        return min(self._pending, default=None)
+
+    async def retrieve_next_in_line(self) -> list[R]:
+        """Drain consecutive indices without searching for the lowest pending index."""
+        pending = self._pending
+        if pending is None:
+            return await super().retrieve_next_in_line()
+        results = []
+        while self.n_retrieved in pending:
+            results.append(pending.pop(self.n_retrieved))
+            self.n_retrieved += 1
+        if not pending:
+            # pop() alone can retain the space for a large batch.
+            pending.clear()
+        return results
+
     def sorting_key(self, index: int) -> Ordered:
         """Sorts indices by descending natural order.
 
